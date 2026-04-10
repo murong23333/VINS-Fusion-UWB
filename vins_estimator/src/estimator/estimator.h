@@ -36,6 +36,27 @@
 #include "../factor/projectionOneFrameTwoCamFactor.h"
 #include "../featureTracker/feature_tracker.h"
 
+// ===================== UWB Data Structures =====================
+
+struct UwbAnchorMeas
+{
+    double    timestamp;
+    uint8_t   anchor_id;
+    double    distance;
+    Eigen::Vector3d anchor_world;   // anchor position in World frame
+    Eigen::Vector3d antenna_offset; // UWB antenna offset in Body frame
+};
+
+// Result of sub-pixel association: a feature bound to a UWB measurement
+struct UwbDepthAssoc
+{
+    int       feature_index;  // index into para_Feature[]
+    int       frame_index;    // which sliding-window frame hosts this feature
+    double    d_meas;         // raw UWB range
+    Eigen::Vector3d pts_i;    // feature normalized camera coords
+    Eigen::Vector3d A_world;  // anchor world position
+    Eigen::Vector3d x_offset; // antenna body-frame offset
+};
 
 class Estimator
 {
@@ -52,6 +73,7 @@ class Estimator
     void processIMU(double t, double dt, const Vector3d &linear_acceleration, const Vector3d &angular_velocity);
     void processImage(const map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> &image, const double header);
     void processMeasurements();
+    void inputUWB(const std::vector<UwbAnchorMeas> &uwb_frame);
     void changeSensorType(int use_imu, int use_stereo);
 
     // internal
@@ -79,6 +101,9 @@ class Estimator
     void fastPredictIMU(double t, Eigen::Vector3d linear_acceleration, Eigen::Vector3d angular_velocity);
     bool IMUAvailable(double t);
     void initFirstIMUPose(vector<pair<double, Eigen::Vector3d>> &accVector);
+
+    // UWB sub-pixel association (paper Eq.3-4, τ=0.02)
+    void performUwbAssociation(int frame_idx);
 
     enum SolverFlag
     {
@@ -156,6 +181,16 @@ class Estimator
     double para_Retrive_Pose[SIZE_POSE];
     double para_Td[1][1];
     double para_Tr[1][1];
+
+    // UWB state parameter blocks
+    double para_UwbExt[SIZE_UWB_EXT];     // W_T_L: [tx, ty, tz, yaw]
+    double para_UwbBias[SIZE_UWB_BIAS];   // b_uwb: ranging bias
+
+    // UWB measurement buffer and association results
+    std::mutex mUwbBuf;
+    std::vector<UwbAnchorMeas> uwb_meas_buf;           // latest synced UWB frame
+    std::vector<UwbDepthAssoc> uwb_depth_assocs;       // current associations
+    double uwb_assoc_threshold = 0.02;                 // τ on normalized plane
 
     int loop_window_index;
 

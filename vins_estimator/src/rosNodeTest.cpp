@@ -180,6 +180,47 @@ void feature_callback(const sensor_msgs::PointCloudConstPtr &feature_msg)
     return;
 }
 
+// ===================== UWB Callback =====================
+void uwb_callback(const sensor_msgs::PointCloudConstPtr &uwb_msg)
+{
+    // Guard: reject malformed pointclouds that lack 11 channels
+    if (uwb_msg->channels.size() < 11)
+    {
+        ROS_WARN_THROTTLE(2.0, "[UWB] Invalid pointcloud channels size (%zu). Expected 11.",
+                          uwb_msg->channels.size());
+        return;
+    }
+
+    std::vector<UwbAnchorMeas> uwb_frame;
+
+    for (size_t i = 0; i < uwb_msg->points.size(); ++i)
+    {
+        UwbAnchorMeas meas;
+        meas.timestamp  = uwb_msg->header.stamp.toSec();
+
+        // channels[0]=anchor_id, [1]=distance, [2]=distance_err
+        // round() prevents IEEE 754 float truncation (e.g. 99.9999 → 99)
+        meas.anchor_id  = static_cast<uint8_t>(std::round(uwb_msg->channels[0].values[i]));
+        meas.distance   = uwb_msg->channels[1].values[i];
+
+        // channels[3]=anchor_x, [4]=anchor_y, [5]=anchor_z
+        meas.anchor_world = Eigen::Vector3d(
+            uwb_msg->channels[3].values[i],
+            uwb_msg->channels[4].values[i],
+            uwb_msg->channels[5].values[i]);
+
+        // channels[8]=offset_x, [9]=offset_y, [10]=offset_z
+        meas.antenna_offset = Eigen::Vector3d(
+            uwb_msg->channels[8].values[i],
+            uwb_msg->channels[9].values[i],
+            uwb_msg->channels[10].values[i]);
+
+        uwb_frame.push_back(meas);
+    }
+
+    estimator.inputUWB(uwb_frame);
+}
+
 void restart_callback(const std_msgs::BoolConstPtr &restart_msg)
 {
     if (restart_msg->data == true)
@@ -264,6 +305,9 @@ int main(int argc, char **argv)
     ros::Subscriber sub_restart = n.subscribe("/vins_restart", 100, restart_callback);
     ros::Subscriber sub_imu_switch = n.subscribe("/vins_imu_switch", 100, imu_switch_callback);
     ros::Subscriber sub_cam_switch = n.subscribe("/vins_cam_switch", 100, cam_switch_callback);
+
+    // UWB synced data from uwb_tracker_node
+    ros::Subscriber sub_uwb = n.subscribe("/uwb_tracker/synced", 1000, uwb_callback);
 
     std::thread sync_thread{sync_process};
     ros::spin();

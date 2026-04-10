@@ -70,7 +70,9 @@ enum SIZE_PARAMETERIZATION
 {
     SIZE_POSE = 7,
     SIZE_SPEEDBIAS = 9,
-    SIZE_FEATURE = 1
+    SIZE_FEATURE = 1,
+    SIZE_UWB_EXT = 4,       // W_T_L: [tx, ty, tz, yaw]  (World ← Local alignment)
+    SIZE_UWB_BIAS = 1       // b_uwb: UWB ranging bias
 };
 
 enum StateOrder
