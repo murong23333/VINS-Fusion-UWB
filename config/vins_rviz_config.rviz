@@ -324,7 +324,7 @@ Visualization Manager:
   Global Options:
     Background Color: 0; 0; 0
     Default Light: true
-    Fixed Frame: world
+    Fixed Frame: vio_init
     Frame Rate: 30
   Name: root
   Tools:
@@ -359,7 +359,7 @@ Visualization Manager:
       Name: Current View
       Near Clip Distance: 0.00999999978
       Pitch: 0.639796197
-      Target Frame: world
+      Target Frame: vio_init
       Value: ThirdPersonFollower (rviz)
       Yaw: 3.15062141
     Saved: ~

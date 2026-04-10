@@ -1,16 +1,35 @@
-*~
-ex_calib_result.yaml
-vins_result.csv
-data_generator/
-test/
-test.launch
-evaluate/
+# ROS specific
+devel/
+build/
+install/
+logs/
+.catkin_tools/
+.rosinstall
+
+# VINS-Fusion Specific
+vins_estimator/build/
+loop_fusion/build/
+global_fusion/build/
+
+# Evaluation results
+output/
+outputs/
+outputs_*/
+*.csv
+*.txt
+*.pdf
+*.zip
+rviz_error.log
+
+# Data
+*.bag
+*.bag.active
+*.pcd
+
+# IDE and System
 .vscode/
-result.txt
-result_global.txt
-result_gps.txt
-0*.txt
-1*.txt
-2*.txt
-camera_camera_calib.yaml
-camera_chessboard_data.dat
+.idea/
+.DS_Store
+*.swp
+*.user
+EOF
