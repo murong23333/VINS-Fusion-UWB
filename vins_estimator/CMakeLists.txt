@@ -14,7 +14,9 @@ find_package(catkin REQUIRED COMPONENTS
     tf
     cv_bridge
     camera_models
-    image_transport)
+    image_transport
+    sensor_msgs
+    uwb_driver)
 
 find_package(OpenCV REQUIRED)
 
@@ -61,4 +63,7 @@ target_link_libraries(kitti_odom_test vins_lib)
 
 add_executable(kitti_gps_test src/KITTIGPSTest.cpp)
 target_link_libraries(kitti_gps_test vins_lib) 
+
+add_executable(uwb_tracker_node src/uwb_tracker.cpp)
+target_link_libraries(uwb_tracker_node ${catkin_LIBRARIES})
 
