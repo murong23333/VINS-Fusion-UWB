@@ -2,6 +2,19 @@
 
 This is a forked repository of [VINS-Fusion](https://github.com/HKUST-Aerial-Robotics/VINS-Fusion).
 
+## 🌿 Branch Structure & Versions (分支架构与版本说明)
+
+本仓库包含两个主要的版本分支供实验对比使用：
+
+* **`baseline-noetic`**: **Baseline (Pure VIO)**。这是基于官方 VINS-Fusion 迁移至 ROS Noetic 系统的纯视觉-惯性里程计基准版本，未集成任何 UWB 数据。用于对照实验。
+* **`uwb-vio-tight-coupling`**: **Proposed Method (UWB-VIO)**。这是本文提出的完全紧耦合版本。在纯视觉基础上，深度融合了 UWB 测距数据。包含了 `UWBStereoDepthFactor` (深度因子)、`UWBDifferentialFactor` (距离差分因子) 以及基于 Mahalanobis 距离和 Chi-square 检验的 UWB 异常值剔除机制。
+
+**🏷️ 重要里程碑标签 (Tags):**
+* `v1.0-uwb`: 完成针对 NTU VIRAL 数据集的 UWB 多天线支持与追踪器优化。
+* `v2.0-functional-perfect`: 紧耦合系统的核心功能与参数调优最终完善版本。
+
+---
+
 In this we add extra script and configuration files to quickly run the experiments on [NTU VIRAL dataset](https://ntu-aris.github.io/ntu_viral_dataset/).
 
 ## Instructions
