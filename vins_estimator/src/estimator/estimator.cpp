@@ -10,6 +10,7 @@
 #include "estimator.h"
 #include "../factor/uwb_depth_factor.h"
 #include "../factor/uwb_diff_factor.h"
+#include "../factor/uwb_bias_prior_factor.h"
 #include "../utility/visualization.h"
 
 Estimator::Estimator(): f_manager{Rs}
@@ -94,6 +95,9 @@ void Estimator::clearState()
     // UWB state reset: alignment to identity, bias to zero
     memset(para_UwbExt,  0, sizeof(para_UwbExt));
     memset(para_UwbBias, 0, sizeof(para_UwbBias));
+
+    for (int i = 0; i <= WINDOW_SIZE; i++)
+        uwb_window[i].clear();
 
     mProcess.unlock();
 }
@@ -1020,17 +1024,8 @@ void Estimator::inputUWB(const std::vector<UwbAnchorMeas> &uwb_frame)
     uwb_meas_buf = uwb_frame;
 }
 
-void Estimator::performUwbAssociation(int frame_idx)
+void Estimator::performUwbAssociation(int frame_idx, const std::vector<UwbAnchorMeas> &uwb_local)
 {
-    uwb_depth_assocs.clear();
-
-    // Snapshot UWB measurements under lock
-    std::vector<UwbAnchorMeas> uwb_local;
-    {
-        std::lock_guard<std::mutex> lk(mUwbBuf);
-        uwb_local = uwb_meas_buf;
-    }
-
     if (uwb_local.empty())
         return;
 
@@ -1187,9 +1182,16 @@ void Estimator::optimization()
     problem.AddParameterBlock(para_UwbExt,  SIZE_UWB_EXT);
     problem.AddParameterBlock(para_UwbBias, SIZE_UWB_BIAS);
 
+    // Store latest UWB measurements into the sliding window
+    {
+        std::lock_guard<std::mutex> lk(mUwbBuf);
+        uwb_window[frame_count] = uwb_meas_buf;
+    }
+
     // Gating: lock UWB state until sufficient translation is observed
     // (paper Sec.2.3: "Kinematic Excitation Gating", Δ_trans ≥ 0.5 m)
     double translation_dist = (Ps[frame_count] - Ps[0]).norm();
+    bool uwb_gating_unlocked = false;
     if (translation_dist < 0.5)
     {
         problem.SetParameterBlockConstant(para_UwbExt);
@@ -1198,7 +1200,12 @@ void Estimator::optimization()
     }
     else
     {
+        uwb_gating_unlocked = true;
         ROS_INFO("[UWB] Gating UNLOCKED: trans=%.3f m", translation_dist);
+
+        // Add soft bounded prior on UWB Bias to prevent arbitrary drift absorbing false geometries
+        ceres::CostFunction *bias_prior = UwbbiasPriorFunctor::Create(0.0, 0.5);
+        problem.AddResidualBlock(bias_prior, NULL, para_UwbBias);
     }
 
     if (last_marginalization_info && last_marginalization_info->valid)
@@ -1269,68 +1276,74 @@ void Estimator::optimization()
     ROS_DEBUG("visual measurement count: %d", f_m_cnt);
     //printf("prepare for ceres: %f \n", t_prepare.toc());
 
-    // ====== UWB Depth Factor (Visual-UWB Tight Coupling) ======
-    // Run sub-pixel association on the latest frame
-    performUwbAssociation(frame_count);
-
     int uwb_depth_cnt = 0;
-    double sigma_uwb = 0.1;  // UWB noise std (paper: σ_uwb = 0.1 m)
-
-    // Camera extrinsic for factor construction
-    Eigen::Vector3d  P_bc_factor = tic[0];
-    Eigen::Quaterniond Q_bc_factor(ric[0]);
-
-    ceres::LossFunction *uwb_loss = new ceres::HuberLoss(1.0);
-
-    for (const auto &assoc : uwb_depth_assocs)
-    {
-        ceres::CostFunction *uwb_cost = UWBStereoDepthFunctor::Create(
-            assoc.d_meas,
-            assoc.A_world,
-            assoc.x_offset,
-            assoc.pts_i,
-            P_bc_factor,
-            Q_bc_factor,
-            sigma_uwb);
-
-        problem.AddResidualBlock(uwb_cost, uwb_loss,
-                                 para_Pose[assoc.frame_index],
-                                 para_Feature[assoc.feature_index],
-                                 para_UwbExt,
-                                 para_UwbBias);
-        uwb_depth_cnt++;
-    }
-
-    // ====== UWB Differential Factor (Chain Topology, Eq. 6) ======
-    // Build differential pairs from associations on the same frame
-    // that share the same antenna offset (same tag+antenna)
     int uwb_diff_cnt = 0;
-    double sigma_diff = 0.15;  // differential noise (sqrt(2) * σ_uwb)
 
-    for (size_t i = 0; i + 1 < uwb_depth_assocs.size(); i++)
+    if (uwb_gating_unlocked)
     {
-        const auto &a1 = uwb_depth_assocs[i];
-        const auto &a2 = uwb_depth_assocs[i + 1];
+        // ====== UWB Depth Factor (Visual-UWB Tight Coupling) ======
+        double sigma_uwb = 0.1;  // UWB noise std
 
-        // Only chain measurements from the same frame
-        if (a1.frame_index != a2.frame_index)
-            continue;
+        // Clear past associations and accumulate over the whole window
+        uwb_depth_assocs.clear();
+        for (int i = 0; i <= frame_count; i++)
+        {
+            performUwbAssociation(i, uwb_window[i]);
+        }
 
-        // Must be from the same physical antenna (same x_offset)
-        // Otherwise the bias correlation assumption breaks down
-        if ((a1.x_offset - a2.x_offset).norm() > 1e-4)
-            continue;
+        Eigen::Vector3d  P_bc_factor = tic[0];
+        Eigen::Quaterniond Q_bc_factor(ric[0]);
 
-        ceres::CostFunction *diff_cost = UWBDifferentialFunctor::Create(
-            a1.d_meas, a2.d_meas,
-            a1.A_world, a2.A_world,
-            a1.x_offset,
-            sigma_diff);
+        for (const auto &assoc : uwb_depth_assocs)
+        {
+            ceres::CostFunction *uwb_cost = UWBStereoDepthFunctor::Create(
+                assoc.d_meas,
+                assoc.A_world,
+                assoc.x_offset,
+                assoc.pts_i,
+                P_bc_factor,
+                Q_bc_factor,
+                sigma_uwb);
 
-        problem.AddResidualBlock(diff_cost, NULL,  // no loss — diff is inherently robust
-                                 para_Pose[a1.frame_index],
-                                 para_UwbExt);
-        uwb_diff_cnt++;
+            problem.AddResidualBlock(uwb_cost, NULL,
+                                     para_Pose[assoc.frame_index],
+                                     para_Feature[assoc.feature_index],
+                                     para_UwbExt,
+                                     para_UwbBias);
+            uwb_depth_cnt++;
+        }
+
+        // ====== UWB Differential Factor (Pure Spatial Topology) ======
+        double sigma_diff = 0.15;
+        
+        // O(n²) full combination on EVERY frame in the sliding window
+        for (int frame_idx = 0; frame_idx <= frame_count; frame_idx++)
+        {
+            const auto &frame_uwb_raw = uwb_window[frame_idx];
+            for (size_t i = 0; i < frame_uwb_raw.size(); i++)
+            {
+                for (size_t j = i + 1; j < frame_uwb_raw.size(); j++)
+                {
+                    const auto &m1 = frame_uwb_raw[i];
+                    const auto &m2 = frame_uwb_raw[j];
+
+                    if ((m1.antenna_offset - m2.antenna_offset).norm() > 1e-4) continue;
+                    if (m1.anchor_world.isApprox(m2.anchor_world, 1e-3)) continue;
+
+                    ceres::CostFunction *diff_cost = UWBDifferentialFunctor::Create(
+                        m1.distance, m2.distance,
+                        m1.anchor_world, m2.anchor_world,
+                        m1.antenna_offset,
+                        sigma_diff);
+
+                    ceres::LossFunction *diff_loss = new ceres::HuberLoss(2.0);
+                    problem.AddResidualBlock(diff_cost, diff_loss,
+                                             para_Pose[frame_idx],
+                                             para_UwbExt);
+                    uwb_diff_cnt++;
+                }
+            }
+        }
     }
 
     ROS_INFO("[UWB] Depth factors: %d, Differential factors: %d",
@@ -1358,6 +1371,19 @@ void Estimator::optimization()
 
     double2vector();
     //printf("frame_count: %d \n", frame_count);
+
+    // --- UWB DEBUG LOGGING ---
+    static int uwb_log_skip = 0;
+    if (++uwb_log_skip >= 10)
+    {
+        uwb_log_skip = 0;
+        double trans_dist = (Ps[frame_count] - Ps[0]).norm();
+        ROS_INFO("[UWB_DEBUG] W_t_L: [%.3f, %.3f, %.3f], Yaw_deg: %.2f, Bias: %.3f, Trans: %.2f m",
+                 para_UwbExt[0], para_UwbExt[1], para_UwbExt[2], 
+                 para_UwbExt[3] * 180.0 / M_PI, 
+                 para_UwbBias[0], trans_dist);
+    }
+    // -------------------------
 
     if(frame_count < WINDOW_SIZE)
         return;
@@ -1448,6 +1474,64 @@ void Estimator::optimization()
                             marginalization_info->addResidualBlockInfo(residual_block_info);
                         }
                     }
+                }
+            }
+        }
+
+        // ==== UWB Marginalization ====
+        // Preserve historical constraints on W_T_L and b_uwb when para_Pose[0] is dropped
+        if (uwb_gating_unlocked)
+        {
+            // 1. Marginalize UWB Depth Factors attached to frame 0
+            double sigma_uwb = 0.1;
+            Eigen::Vector3d  P_bc_factor = tic[0];
+            Eigen::Quaterniond Q_bc_factor(ric[0]);
+
+            for (const auto &assoc : uwb_depth_assocs)
+            {
+                if (assoc.frame_index == 0)
+                {
+                    ceres::CostFunction *uwb_cost = UWBStereoDepthFunctor::Create(
+                        assoc.d_meas, assoc.A_world, assoc.x_offset, assoc.pts_i,
+                        P_bc_factor, Q_bc_factor, sigma_uwb);
+
+                    // Drop para_Pose[0] (index 0). Retain Feature, UwbExt, UwbBias.
+                    // If the visual feature is also dropped, VINS marginalization unions the drop sets globally.
+                    ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(
+                        uwb_cost, NULL,
+                        vector<double *>{para_Pose[0], para_Feature[assoc.feature_index], para_UwbExt, para_UwbBias},
+                        vector<int>{0});
+                    
+                    marginalization_info->addResidualBlockInfo(residual_block_info);
+                }
+            }
+
+            // 2. Marginalize UWB Differential Factors attached to frame 0
+            double sigma_diff = 0.15;
+            const auto &frame_uwb_raw = uwb_window[0];
+            for (size_t i = 0; i < frame_uwb_raw.size(); i++)
+            {
+                for (size_t j = i + 1; j < frame_uwb_raw.size(); j++)
+                {
+                    const auto &m1 = frame_uwb_raw[i];
+                    const auto &m2 = frame_uwb_raw[j];
+
+                    if ((m1.antenna_offset - m2.antenna_offset).norm() > 1e-4) continue;
+                    if (m1.anchor_world.isApprox(m2.anchor_world, 1e-3)) continue;
+
+                    ceres::CostFunction *diff_cost = UWBDifferentialFunctor::Create(
+                        m1.distance, m2.distance, m1.anchor_world, m2.anchor_world,
+                        m1.antenna_offset, sigma_diff);
+
+                    ceres::LossFunction *diff_loss = new ceres::HuberLoss(2.0);
+                    
+                    // Drop para_Pose[0] (index 0). Retain para_UwbExt (index 1).
+                    ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(
+                        diff_cost, diff_loss,
+                        vector<double *>{para_Pose[0], para_UwbExt},
+                        vector<int>{0});
+                        
+                    marginalization_info->addResidualBlockInfo(residual_block_info);
                 }
             }
         }
@@ -1586,10 +1670,12 @@ void Estimator::slideWindow()
                     Bas[i].swap(Bas[i + 1]);
                     Bgs[i].swap(Bgs[i + 1]);
                 }
+                uwb_window[i].swap(uwb_window[i + 1]);
             }
             Headers[WINDOW_SIZE] = Headers[WINDOW_SIZE - 1];
             Ps[WINDOW_SIZE] = Ps[WINDOW_SIZE - 1];
             Rs[WINDOW_SIZE] = Rs[WINDOW_SIZE - 1];
+            uwb_window[WINDOW_SIZE].clear();
 
             if(USE_IMU)
             {
@@ -1622,6 +1708,8 @@ void Estimator::slideWindow()
             Headers[frame_count - 1] = Headers[frame_count];
             Ps[frame_count - 1] = Ps[frame_count];
             Rs[frame_count - 1] = Rs[frame_count];
+            uwb_window[frame_count - 1].swap(uwb_window[frame_count]);
+            uwb_window[frame_count].clear();
 
             if(USE_IMU)
             {

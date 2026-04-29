@@ -103,7 +103,7 @@ class Estimator
     void initFirstIMUPose(vector<pair<double, Eigen::Vector3d>> &accVector);
 
     // UWB sub-pixel association (paper Eq.3-4, τ=0.02)
-    void performUwbAssociation(int frame_idx);
+    void performUwbAssociation(int frame_idx, const std::vector<UwbAnchorMeas> &uwb_local);
 
     enum SolverFlag
     {
@@ -189,8 +189,9 @@ class Estimator
     // UWB measurement buffer and association results
     std::mutex mUwbBuf;
     std::vector<UwbAnchorMeas> uwb_meas_buf;           // latest synced UWB frame
+    std::vector<UwbAnchorMeas> uwb_window[WINDOW_SIZE + 1]; // UWB history for the sliding window
     std::vector<UwbDepthAssoc> uwb_depth_assocs;       // current associations
-    double uwb_assoc_threshold = 0.02;                 // τ on normalized plane
+    double uwb_assoc_threshold = 0.08;                 // τ on normalized plane (approx 30-40 pixels)
 
     int loop_window_index;
 
